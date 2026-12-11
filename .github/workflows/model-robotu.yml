@@ -1,0 +1,27 @@
+# GFS + GFS-Wave + ICON-EU indirir, Türkiye paketini bu deponun "veri" dalına koyar (tek commit, geçmiş birikmez).
+# Seaday aktarıcısı dosyayı oradan okur. Cloudflare anahtarı gerekmez; genel depoda Actions ücretsiz.
+name: model-robotu
+on:
+  schedule:
+    - cron: '30 4,10,16,22 * * *'   # koşular yayınlandıktan ~4,5 saat sonra
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency: model-robotu
+jobs:
+  calistir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install eccodes numpy
+      - run: python robot/robot.py /tmp/tahmin.json --son-saat 120
+      - name: veri dalına koy
+        run: |
+          cd /tmp && mkdir veri && cd veri && git init -q -b veri
+          cp /tmp/tahmin.json .
+          git config user.name "seaday-robot" && git config user.email "seaday-robot@users.noreply.github.com"
+          git add tahmin.json && git commit -qm "tahmin $(date -u +%FT%H:%MZ)"
+          git push -fq "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" veri
