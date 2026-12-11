@@ -5,7 +5,8 @@ tek bir JSON'a yazar. GitHub Actions'ta 6 saatte bir çalışır, çıktı depon
 
   GFS (NOAA, ABD)      : 10 m rüzgar (u, v), hamle (GUST), CAPE (gök gürültüsü riski), deniz seviyesi basıncı
   GFS-Wave (NOAA, ABD) : belirgin dalga yüksekliği, tepe periyodu, dalga yönü
-  ICON-EU (DWD, Almanya): 10 m rüzgar (u, v), hamle (VMAX_10M)
+  ICON-EU (DWD, Almanya): 10 m rüzgar (u, v), hamle (VMAX_10M), yıldırım potansiyeli endeksi (LPI_CON_MAX, J/kg)
+  Uzun vade (GFS + GFS-Wave): 126–384. saat, 6 saatte bir, 0,5° ızgara (rüzgar, hamle, dalga)
 
 Hepsi kamu malı / açık veri. ECMWF bilerek yok: MET Norway'in dünya geneli verisi zaten ECMWF, bağımsız sayılmaz.
 
@@ -155,8 +156,21 @@ def icon_hucreleri(r):
 
 def icon_adim(r, saat):
     ic, idx = icon_hucreleri(r)
-    sayac = np.bincount(idx, minlength=NJ * NI).astype(float)
     alan = {}
+    # Yıldırım potansiyeli: adımı bitiren 3 saatin (saatlik dosyalar) hücre içindeki en yüksek değeri
+    lpi = np.full(NJ * NI, np.nan)
+    for h in range(max(saat - 2, 0), saat + 1):
+        veri = indir(f'{DWD}/LPI_CON_MAX/r/{r}/s/PT{h:03d}H00M.grib2')
+        if not veri:
+            continue
+        deger = next(gribler(veri))[1][ic]
+        tamam = ~np.isnan(deger)
+        m = np.full(NJ * NI, -np.inf)
+        np.maximum.at(m, idx[tamam], deger[tamam])
+        m[np.isinf(m)] = np.nan
+        lpi = np.fmax(lpi, m)
+    if not np.all(np.isnan(lpi)):
+        alan['lpi'] = lpi.reshape(NJ, NI)
     for v, ad in (('U_10M', 'u'), ('V_10M', 'v'), ('VMAX_10M', 'hamle')):
         veri = indir(f'{DWD}/{v}/r/{r}/s/PT{saat:03d}H00M.grib2')
         if not veri:
@@ -198,6 +212,36 @@ def calistir(cikti, son_saat):
         except Exception as e:  # bir kaynak çökerse diğeri yine yazılsın
             sonuc['kaynaklar'][ad] = {'hata': str(e)}
             print(f'{ad}: HATA {e}', file=sys.stderr)
+
+    # Uzun vade: f384'ü yayınlanmış en yeni GFS koşusu, 0,5° (her ikinci hücre), 6 saatte bir
+    try:
+        simdi = dt.datetime.now(dt.timezone.utc)
+        k = None
+        for geri in range(0, 48, 6):
+            a = simdi - dt.timedelta(hours=geri)
+            a = a.replace(hour=a.hour // 6 * 6, minute=0, second=0, microsecond=0)
+            yol = f"{NOMADS}/pub/data/nccf/com/gfs/prod/gfs.{a:%Y%m%d}/{a:%H}"
+            if indir(f"{yol}/atmos/gfs.t{a:%H}z.pgrb2.0p25.f384.idx") and indir(f"{yol}/wave/gridded/gfswave.t{a:%H}z.global.0p25.f384.grib2.idx"):
+                k = a
+                break
+        if k is None:
+            raise RuntimeError('f384 yayınlanmış koşu yok')
+        uzun = {'kosu': k.isoformat(timespec='minutes'),
+                'izgara': {'guney': GUNEY, 'bati': BATI, 'adim': ADIM * 2, 'ni': (NI + 1) // 2, 'nj': (NJ + 1) // 2, 'carpan': 10},
+                'zamanlar': [], 'alanlar': {}}
+        for s in range(126, 385, 6):
+            alan = gfs_adim(k, s)
+            time.sleep(0.6)
+            if not alan:
+                continue
+            uzun['zamanlar'].append((k + dt.timedelta(hours=s)).strftime('%Y-%m-%dT%H:%MZ'))
+            for a in ('u', 'v', 'hamle', 'dalga'):  # eksik alan boş katmanla doldurulur, sıra kaymasın
+                uzun['alanlar'].setdefault(a, []).append(kodla(alan[a][::2, ::2]) if a in alan else [None] * uzun['izgara']['ni'] * uzun['izgara']['nj'])
+        sonuc['uzun'] = uzun
+        print(f'uzun: koşu {uzun["kosu"]}, {len(uzun["zamanlar"])} adım', file=sys.stderr)
+    except Exception as e:
+        sonuc['uzun'] = {'hata': str(e)}
+        print(f'uzun: HATA {e}', file=sys.stderr)
 
     if not any('zamanlar' in v for v in sonuc['kaynaklar'].values()):
         raise SystemExit('Hiçbir kaynak indirilemedi')
